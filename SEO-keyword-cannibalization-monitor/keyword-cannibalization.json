@@ -1,0 +1,96 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "46bc8a4d-fe70-44d1-9cb7-d170290b779c",
+      "name": "Weekly Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -272,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const end = new Date();\nend.setUTCDate(end.getUTCDate() - 3);\n\nconst start = new Date(end);\nstart.setUTCDate(start.getUTCDate() - 27);\n\nconst fmt = (d) => d.toISOString().slice(0, 10);\n\nconst startDate = fmt(start);\nconst endDate = fmt(end);\n\n// GSC max rowLimit is 25,000.\n// We make four requests so the flow can inspect up to ~100k rows.\nreturn [0, 25000, 50000, 75000].map(startRow => ({\n  json: {\n    startDate,\n    endDate,\n    startRow,\n    rowLimit: 25000\n  }\n}));"
+      },
+      "id": "71c48038-aec3-4495-b9f2-ce30ea8944e4",
+      "name": "Build GSC Requests",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -48,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\n\nfor (const item of items) {\n  const data = item.json || {};\n  const rows = Array.isArray(data.rows) ? data.rows : [];\n\n  for (const row of rows) {\n    const keys = row.keys || [];\n    const query = String(keys[0] || '').trim();\n    const page = String(keys[1] || '').trim();\n\n    if (!query || !page) continue;\n\n    out.push({\n      json: {\n        query,\n        page,\n        clicks: Number(row.clicks || 0),\n        impressions: Number(row.impressions || 0),\n        ctr: Number(row.ctr || 0),\n        position: Number(row.position || 999)\n      }\n    });\n  }\n}\n\nreturn out;"
+      },
+      "id": "da3bf026-9bac-43fb-8fda-b1c234df453d",
+      "name": "Normalize GSC Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const MIN_PAGE_IMPRESSIONS = 10;\nconst MIN_QUERY_IMPRESSIONS = 200;\nconst MAX_POSITION = 20;\n\n// Minimum share that the competing URL must have\nconst MIN_COMPETING_IMPRESSION_SHARE = 0.15;\n\n// Minimum number of words in a query\nconst MIN_QUERY_WORDS = 2;\n\n// Brand queries are usually not useful for cannibalization detection\nconst BRAND_TERMS = [\n  'your brand',\n  'yourbrand',\n  'example brand'\n];\n\n// URL patterns that should normally NOT be treated as cannibalization candidates.\nconst EXCLUDED_URL_PATTERNS = [\n  '/counselor/',\n  '/tag/',\n  '/author/',\n  '/feed/',\n  '/wp-json/',\n  '/category/',\n  '/search/',\n  '/attachment/'\n];\n\nconst groups = new Map();\n\nfor (const item of items) {\n  const r = item.json;\n\n  const query = String(r.query || '').trim();\n  const page = String(r.page || '').trim();\n\n  const impressions = Number(r.impressions || 0);\n  const clicks = Number(r.clicks || 0);\n  const position = Number(r.position || 999);\
+      },
+      "id": "16971b1e-222b-49cb-85f7-956d3e4bb350",
+      "name": "Detect Cannibalization Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\n\nreturn items.map(item => ({\n  json: {\n    detected_at: now.toISOString(),\n    ...item.json\n  }\n}));"
+      },
+      "id": "e65e8d9b-a89b-4836-bc57-f83406feaec6",
+      "name": "Add Detection Timestamp",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/webmasters/v3/sites/https%3A%2F%2Fexample.com%2F/searchAnalytics/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ startDate: $json.startDate, endDate: $json.endDate, dimensions: ['query','page'], type: 'web', rowLimit: $json.rowLimit, startRow: $json.startRow }) }}",
+        "options": {}
