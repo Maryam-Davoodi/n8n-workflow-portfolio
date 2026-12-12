@@ -1,0 +1,512 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 6"
+            }
+          ]
+        }
+      },
+      "name": "Weekly Saturday 8am1",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -928,
+        3280
+      ],
+      "id": "1cc30536-8a62-405d-9703-e653c7f26024"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ==========================================================\n// تنظیمات\n// ==========================================================\n// CHANGEABLE: Set this to your verified Google Search Console property.\n// Current public template value: https://example.com/ (replace before running).\nconst SITE_URL = 'https://example.com/';\n\nconst WINDOW_DAYS = 30; // CHANGEABLE: currently 30 days per comparison window\nconst LAG_DAYS = 3;     // CHANGEABLE: currently 3 days GSC reporting lag\n\nfunction toISO(d) {\n  return d.toISOString().split('T')[0];\n}\n\n// ==========================================================\n// محاسبه دو بازه: فعلی و قبلی\n// ==========================================================\n\nconst today = new Date();\ntoday.setHours(0, 0, 0, 0);\n\nconst currentEnd = new Date(today);\ncurrentEnd.setDate(currentEnd.getDate() - LAG_DAYS);\n\nconst currentStart = new Date(currentEnd);\ncurrentStart.setDate(currentStart.getDate() - WINDOW_DAYS + 1);\n\nconst previousEnd = new Date(currentStart);\npreviousEnd.setDate(previousEnd.getDate() - 1);\n\nconst previousStart = new Date(previousEnd);\npreviousStart.setDate(previousStart.getDate() - WINDOW_DAYS + 1);\n\nreturn [{\n  json: {\n    siteUrl: SITE_URL,\n    currentStart: toISO(currentStart),\n    currentEnd: toISO(currentEnd),\n    previousStart: toISO(previousStart),\n    previousEnd: toISO(previousEnd),\n    reportDate: toISO(today)\n  }\n}];"
+      },
+      "name": "Date Calculation (Decay Window)1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -688,
+        3280
+      ],
+      "id": "13422502-9d98-4e61-9ae4-7f091a969ef3"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/webmasters/v3/sites/{{ encodeURIComponent($json.siteUrl) }}/searchAnalytics/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\nJSON.stringify({\n  startDate: $json.currentStart,\n  endDate: $json.currentEnd,\n  dimensions: [\"page\"],\n  rowLimit: 5000\n})\n}}",
+        "options": {}
+      },
+      "name": "GSC - Current Period1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -432,
+        3280
+      ],
+      "id": "501f0107-9720-4dde-90c5-996556805ff4"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/webmasters/v3/sites/{{ encodeURIComponent($('Date Calculation (Decay Window)1').first().json.siteUrl) }}/searchAnalytics/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\nJSON.stringify({\n  startDate: $('Date Calculation (Decay Window)1').first().json.previousStart,\n  endDate: $('Date Calculation (Decay Window)1').first().json.previousEnd,\n  dimensions: [\"page\"],\n  rowLimit: 5000\n})\n}}",
+        "options": {}
+      },
+      "name": "GSC - Previous Period1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -176,
+        3280
+      ],
+      "id": "2938bac6-1caa-4560-b02f-e9e5916a027b"
+    },
+    {
+      "parameters": {
+        "jsCode": "// این نود مستقیم بعد از \"GSC - Previous Period\" اجرا میشه\n\nconst dateInfo = $('Date Calculation (Decay Window)1').first().json;\nconst currentRows = $('GSC - Current Period1').first().json.rows || [];\nconst previousRows = $json.rows || [];\n\n// CHANGEABLE decision thresholds; current values: 50 impressions, 10 urgent clicks, -20% decay.\nconst MIN_PREV_IMPRESSIONS = 50;\nconst MIN_PREV_CLICKS_FOR_URGENT = 10;\nconst DECAY_THRESHOLD_PCT = -20;\n\nconst currentMap = {};\nfor (const row of currentRows) {\n  currentMap[row.keys[0]] = {\n    clicks: row.clicks,\n    impressions: row.impressions,\n    position: row.position\n  };\n}\n\nconst previousMap = {};\nfor (const row of previousRows) {\n  previousMap[row.keys[0]] = {\n    clicks: row.clicks,\n    impressions: row.impressions,\n    position: row.position\n  };\n}\n\nconst allPages = new Set([...Object.keys(currentMap), ...Object.keys(previousMap)]);\nconst results = [];\n\nfor (const page of allPages) {\n  const lowerPage = page.toLowerCase();\n\n  // CHANGEABLE path exclusions: currently skip blog and counselor pages.\n  if (lowerPage.includes('blog')) continue;\n  if (lowerPage.includes('counselor/')) continue;\n\n  const curr = currentMap[page] || { clicks: 0, impressions: 0, position: null };\n  const prev = previousMap[page] || { clicks: 0, impressions: 0, position: null };\n\n  if (prev.impressions < MIN_PREV_IMPRESSIONS) continue;\n\n  let clicksChangePct;\n  if (prev.clicks > 0) {\n    clicksChangePct = ((curr.clicks - prev.clicks) / prev.clicks) * 100;\n  } else if (curr.clicks > 0) {\n    continue;\n  } else {\n    continue;\n  }\n\n  let status = null;\n  if (prev.clicks >= MIN_PREV_CLICKS_FOR_URGENT && curr.clicks === 0) {\n    status = 'URGENT';\n  } else if (clicksChangePct <= DECAY_THRESHOLD_PCT) {\n    status = 'DECAY';\n  }\n\n  if (!status) continue;\n\n  results.push({\n    json: {\n      reportDate: dateInfo.reportDate,\n      status,\n      page,\n      clicksBefore: prev.clicks,\n      clicksAfter: curr.clicks,\n      clicksChangePct: Math.round(clicksChangePct * 10) / 10,\n      impressionsBefore: prev.impressions,\n      impressionsAfter: curr.impressions,\n      positionBefore: prev.position ? Math.round(prev.position * 10) / 10 : null,\n      positionAfter: curr.position ? Math.round(curr.position * 10) / 10 : null\n    }\n  });\n}\n\nresults.sort((a, b) => {\n  if (a.json.status !== b.json.status) {\n    return a.json.status === 'URGENT' ? -1 : 1;\n  }\n  return a.json.clicksChangePct - b.json.clicksChangePct;\n});\n\nreturn results;"
+      },
+      "name": "Decay Analyzer1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        3280
+      ],
+      "id": "1ecfbdad-c28f-4d83-99e4-9a7204cc9cd6"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "YOUR_SHEET_TAB_NAME",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "reportDate",
+              "displayName": "reportDate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "page",
+              "displayName": "page",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "http_status",
+              "displayName": "http_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "clicksBefore",
+              "displayName": "clicksBefore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "clicksAfter",
+              "displayName": "clicksAfter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "clicksChangePct",
+              "displayName": "clicksChangePct",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "impressionsBefore",
+              "displayName": "impressionsBefore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "impressionsAfter",
+              "displayName": "impressionsAfter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "positionBefore",
+              "displayName": "positionBefore",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "positionAfter",
+              "displayName": "positionAfter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "name": "Google Sheets - Append1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        928,
+        3056
+      ],
+      "id": "dff25374-f3d1-4c45-9d07-ad1044d4649c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// CHANGEABLE: replace YOUR_GOOGLE_SHEET_ID in the report link at the bottom.\n// CHANGEABLE: each category currently shows up to 5 pages in Telegram.\nconst items = $input.all().map(i => i.json);\n\nif (items.length === 0) {\n  return [{\n    json: {\n      message: '📊 گزارش Content Decay\\n\\nاین هفته هیچ صفحه‌ای دچار افت یا حذف کامل کلیک نشده. ✅'\n    }\n  }];\n}\n\nconst urgent = items.filter(i => i.status === 'URGENT');\nconst decay = items.filter(i => i.status === 'DECAY');\n\nlet msg = `📊 گزارش Content Decay - ${items[0].reportDate}\\n\\n`;\n\nif (urgent.length > 0) {\n  msg += `🚨 URGENT (کلیک صفر شده) - ${urgent.length} صفحه:\\n`;\n\n  urgent.slice(0, 5).forEach(p => {\n    msg += `• ${p.page}\\n`;\n    msg += `  قبلاً ${p.clicksBefore} کلیک، الان 0 (وضعیت سرور: ${p.http_status})\\n`;\n  });\n\n  if (urgent.length > 5) {\n    msg += `... و ${urgent.length - 5} صفحه دیگر\\n`;\n  }\n\n  msg += `\\n`;\n}\n\nif (decay.length > 0) {\n  msg += `⚠️ DECAY (افت محسوس) - ${decay.length} صفحه:\\n`;\n\n  decay.slice(0, 5).forEach(p => {\n    msg += `• ${p.page}\\n`;\n    msg += `  افت ${Math.abs(p.clicksChangePct)}% (از ${p.clicksBefore} به ${p.clicksAfter}) (وضعیت سرور: ${p.http_status})\\n`;\n  });\n\n  if (decay.length > 5) {\n    msg += `... و ${decay.length - 5} صفحه دیگر\\n`;\n  }\n}\n\nmsg += `\\n📄 گزارش کامل:\\nhttps://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID/edit`;\n\nreturn [{\n  json: {\n    message: msg\n  }\n}];"
+      },
+      "name": "Build Telegram Message1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        3344
+      ],
+      "id": "52bbf35b-f6ef-47ff-8125-734e42bd497e"
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Telegram Alert1",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1216,
+        3344
+      ],
+      "id": "9d940cef-d969-40ae-80b9-f90ca3d79deb"
+    },
+    {
+      "parameters": {
+        "method": "HEAD",
+        "url": "={{ encodeURI($json.page) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "name": "HTTP Request1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        288,
+        3280
+      ],
+      "id": "5ef66783-b981-443b-b2bd-8a0f8594bfe5",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// CHANGEABLE: currently excludes HTTP 301 and HTTP 404.\n// خروجی نهایی را فیلتر میکند تا صفحات 301 و 404 حذف شوند\nconst filteredResults = [];\n\nfor (let index = 0; index < items.length; index++) {\n  const item = items[index];\n  const currentResult = item.json;\n  \n  // دسترسی به دیتای اولیه از نود Decay Analyzer1\n  let originalData = {};\n  try {\n    originalData = $('Decay Analyzer1').itemMatching(index).json;\n  } catch (e) {\n    originalData = $('Decay Analyzer1').first().json;\n  }\n\n  // ۱. استخراج وضعیت HTTP\n  let httpStatus = 200;\n  if (currentResult.statusCode) {\n    httpStatus = parseInt(currentResult.statusCode, 10);\n  } else if (currentResult.error && currentResult.error.status) {\n    httpStatus = parseInt(currentResult.error.status, 10);\n  } else if (currentResult.status) {\n    httpStatus = parseInt(currentResult.status, 10);\n  }\n\n  // ۲. فیلتر کردن استاتوس‌های 301 و 404\n  // اگر استاتوس برابر 301 یا 404 بود، این صفحه را نادیده بگیر و وارد لیست نهایی نکن\n  if (httpStatus === 301 || httpStatus === 404) {\n    continue; \n  }\n\n  let message = \"OK\";\n  if (httpStatus !== 200) {\n    message = currentResult.error ? currentResult.error.message : `Status Code: ${httpStatus}`;\n  }\n\n  // اضافه کردن فقط صفحات تایید شده (مثل 200) به خروجی\n  filteredResults.push({\n    json: {\n      reportDate: originalData.reportDate,\n      status: originalData.status,\n      page: originalData.page,\n      http_status: httpStatus,\n      message: message,\n      clicksBefore: originalData.clicksBefore,\n      clicksAfter: originalData.clicksAfter,\n      clicksChangePct: originalData.clicksChangePct,\n      impressionsBefore: originalData.impressionsBefore,\n      impressionsAfter: originalData.impressionsAfter,\n      positionBefore: originalData.positionBefore,\n      positionAfter: originalData.positionAfter\n    }\n  });\n}\n\nreturn filteredResults;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        3264
+      ],
+      "id": "da87287d-8985-441e-bd0d-ecfcd6421e44",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "content": "# Public GitHub template — Content Decay Monitor\n\nThis workflow preserves the original **GSC → compare periods → analyze decay → HTTP status check → Google Sheets + Telegram** structure.\n\n**Required before first run:**\n1. Update `SITE_URL` in **Date Calculation** to your GSC property.\n2. Select your own Google OAuth2 credentials on both GSC HTTP nodes.\n3. Set `YOUR_GOOGLE_SHEET_ID` and `YOUR_SHEET_TAB_NAME` in **Google Sheets - Append** and connect a Google Sheets credential.\n4. Replace `YOUR_GOOGLE_SHEET_ID` in **Build Telegram Message**.\n5. Set `YOUR_TELEGRAM_CHAT_ID` and select your Telegram credential in **Telegram Alert**.\n\nNo actual account IDs, sheet URLs, Telegram chat IDs, authentication bindings or n8n instance IDs are included.",
+        "height": 360,
+        "width": 680
+      },
+      "id": "9e89c571-0fe7-4f8e-be3d-9b14a7079a79",
+      "name": "START HERE | Public template",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        2830
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Schedule and GSC dates — editable\n\n- **Current schedule:** Saturdays at 08:00, cron `0 8 * * 6` (n8n workflow timezone applies).\n- **Current comparison:** 30-day current period vs previous 30-day period.\n- **Current GSC lag:** 3 days.\n- **Current demo property:** `https://example.com/`; **replace** with your verified GSC property.\n\nChange the trigger cron and the constants `SITE_URL`, `WINDOW_DAYS`, `LAG_DAYS` to customize.",
+        "height": 240,
+        "width": 550
+      },
+      "id": "58f0a59e-4120-43b2-9413-6944334e0508",
+      "name": "Schedule + date settings",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -980,
+        3590
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## GSC API queries — editable\n\n- **Current dimensions:** `page` (URL-level performance).\n- **Current `rowLimit`:** 5000 rows per period.\n- **Current authentication:** Google OAuth2; credentials intentionally removed.\n\nSelect your own Google credential on **both** HTTP nodes; adjust dimensions / rowLimit in request JSON if needed.",
+        "height": 200,
+        "width": 500
+      },
+      "id": "b87979d3-db6d-4eca-ae82-34b611f4c294",
+      "name": "GSC retrieval settings",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -480,
+        3590
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Decay criteria — editable\n\n- **Minimum impressions in previous period:** 50.\n- **URGENT:** previously at least 10 clicks, now 0.\n- **DECAY:** clicks decrease by at least 20% (`DECAY_THRESHOLD_PCT = -20`).\n- **Excluded paths:** URLs containing `blog` or `counselor/`.\n- **Ordering:** URGENT first, then most negative click change.\n\nEdit these thresholds or URL exclusions inside **Decay Analyzer1**.",
+        "height": 250,
+        "width": 620
+      },
+      "id": "bf658184-9439-44a7-994a-21c949b30ea3",
+      "name": "Decay definition",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        80,
+        3650
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## HTTP checks — editable\n\n- **Current request:** `HEAD` per page, redirects not followed.\n- **Current exclusions:** HTTP `301` and `404` in **Code in JavaScript1**.\n- **Current error handling:** continue on HTTP errors.\n\nChange method, redirect handling or excluded status codes as needed. Some sites reject HEAD; consider GET if necessary.",
+        "height": 180,
+        "width": 520
+      },
+      "id": "ea6cbea3-5ef6-492e-a49d-e7645e598b91",
+      "name": "HTTP status behavior",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        270,
+        2910
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Google Sheets and Telegram — editable\n\n- **Sheets mode:** append rows; input-column automapping (keep matching column names in your destination tab).\n- **Current alert summary:** top 5 URGENT and top 5 DECAY URLs; reports include a Sheets link.\n- **Current recipient:** redacted (`YOUR_TELEGRAM_CHAT_ID`).\n- **Current credentials:** all removed intentionally.\n\nReplace both Sheet ID placeholders (Sheets node + message code), set tab name, select credentials and enter your Telegram chat ID.\n\n**Tip:** The flow produces no output when no pages match, so the existing no-decay text in the message node may not execute; this behavior is preserved.",
+        "height": 270,
+        "width": 560
+      },
+      "id": "75e3e3c0-5677-40dd-8c35-d88c558334b5",
+      "name": "Outputs + alerts",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        860,
+        3650
+      ]
+    }
+  ],
+  "connections": {
+    "Weekly Saturday 8am1": {
+      "main": [
+        [
+          {
+            "node": "Date Calculation (Decay Window)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Date Calculation (Decay Window)1": {
+      "main": [
+        [
+          {
+            "node": "GSC - Current Period1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSC - Current Period1": {
+      "main": [
+        [
+          {
+            "node": "GSC - Previous Period1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSC - Previous Period1": {
+      "main": [
+        [
+          {
+            "node": "Decay Analyzer1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decay Analyzer1": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Telegram Message1": {
+      "main": [
+        [
+          {
+            "node": "Telegram Alert1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Append1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Telegram Message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "name": "Content Decay Monitor — Public Template",
+  "active": false,
+  "settings": {}
+}
